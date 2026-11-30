@@ -6,6 +6,7 @@ import type {
   ReportTransactionRow,
   ReportTransactionType,
   WorkshopInfo,
+  ReportServiceItem,
 } from "@/lib/reports/types";
 
 export interface ReportsExportMeta {
@@ -21,6 +22,8 @@ export interface ReportsReceiptRow {
   date: string;
   description: string;
   amount: number;
+  /** Um por serviço da OS. Vazio: o comprovante usa a descrição e o total. */
+  items: ReportServiceItem[];
 }
 
 export interface ReportsReceiptGroup {
@@ -114,6 +117,7 @@ export function buildReceiptPayload({
       date: formatShortDate(row.date),
       description: row.description,
       amount: row.amount,
+      items: row.items,
     });
     group.subtotal += row.amount;
   }

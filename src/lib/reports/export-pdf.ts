@@ -70,12 +70,21 @@ export async function exportReceiptToPdf(payload: ReportsReceiptPayload) {
       startY: y,
       margin: { left: PDF_PAGE_MARGIN, right: PDF_PAGE_MARGIN },
       head: [["Nº", "Data", "Serviço", "Valor"]],
-      body: group.rows.map((row) => [
-        formatSequentialNumber(row.type, row.sequentialNumber),
-        row.date,
-        row.description,
-        pdfMoney(row.amount),
-      ]),
+      // Cada serviço da OS ocupa a sua linha, com o que foi cobrado por ele —
+      // o mesmo formato do orçamento. Número e data só na primeira, senão a
+      // repetição rouba a leitura de qual OS é qual.
+      body: group.rows.flatMap((row) => {
+        const numero = formatSequentialNumber(row.type, row.sequentialNumber);
+        if (row.items.length === 0) {
+          return [[numero, row.date, row.description, pdfMoney(row.amount)]];
+        }
+        return row.items.map((item, index) => [
+          index === 0 ? numero : "",
+          index === 0 ? row.date : "",
+          item.quantity > 1 ? `${item.name} (${item.quantity}x)` : item.name,
+          pdfMoney(item.subtotal),
+        ]);
+      }),
       headStyles: { fillColor: PDF_PRIMARY, textColor: 255 },
       styles: { fontSize: 8.5 },
       columnStyles: {

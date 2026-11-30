@@ -58,6 +58,9 @@ async function loadWorkshop(supabase: Supabase, workshopId: string) {
 }
 
 interface RawOrderItem {
+  quantity: number | string | null;
+  unit_price: number | string | null;
+  subtotal: number | string | null;
   services: RawServiceRelation | RawServiceRelation[] | null;
 }
 
@@ -129,6 +132,9 @@ export async function fetchReportsSourceData(
         id,
         clients(id, name),
         service_order_items(
+          quantity,
+          unit_price,
+          subtotal,
           services(name)
         )
       `
@@ -181,11 +187,26 @@ export async function fetchReportsSourceData(
         ? ordersById.get(transaction.service_order_id)
         : undefined;
       const client = order ? firstRelation(order.clients) : null;
+      const orderItems = order?.service_order_items ?? [];
+      const items = orderItems.flatMap((item) => {
+        const name = firstRelation(item.services)?.name;
+        if (!name) return [];
+        const quantity = Number(item.quantity) || 1;
+        const unitPrice = Number(item.unit_price) || 0;
+        return [
+          {
+            name,
+            quantity,
+            unitPrice,
+            // `subtotal` é coluna gerada no banco; se vier vazia, recompõe.
+            subtotal: Number(item.subtotal) || quantity * unitPrice,
+          },
+        ];
+      });
       const serviceName =
-        order?.service_order_items
-          ?.map((item) => firstRelation(item.services)?.name)
-          .filter(Boolean)
-          .join(", ") || transaction.category || "Receita manual";
+        items.map((item) => item.name).join(", ") ||
+        transaction.category ||
+        "Receita manual";
 
       revenueEntries.push({
         id: transaction.id,
@@ -193,6 +214,7 @@ export async function fetchReportsSourceData(
         clientId: client?.id ?? null,
         clientName: client?.name ?? "Avulso",
         serviceName,
+        items,
         category: transaction.category ?? "Outros",
         kind: transaction.service_order_id ? "automatic" : "manual",
         amount,
@@ -255,6 +277,7 @@ export function buildTransactionRows(
     category: entry.category,
     amount: entry.amount,
     sequentialNumber: entry.sequentialNumber,
+    items: entry.items,
   }));
 
   const expenseRows: ReportTransactionRow[] = source.expenseEntries.map((entry) => ({
@@ -267,6 +290,8 @@ export function buildTransactionRows(
     category: entry.category,
     amount: entry.amount,
     sequentialNumber: entry.sequentialNumber,
+      // Despesa não tem serviço por baixo.
+    items: [],
   }));
 
   return [...revenueRows, ...expenseRows];

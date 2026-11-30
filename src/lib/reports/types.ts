@@ -17,12 +17,23 @@ export interface WorkshopInfo {
 
 export type RevenueKind = "automatic" | "manual";
 
+/** Um serviço da OS, com o que foi cobrado por ele. */
+export interface ReportServiceItem {
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+}
+
 export interface ReportRevenueEntry {
   id: string;
   date: string;
   clientId: string | null;
   clientName: string;
+  /** Os nomes juntos, para a coluna da tela e a planilha. */
   serviceName: string;
+  /** Um por serviço da OS: é o que o comprovante abre em linhas. */
+  items: ReportServiceItem[];
   category: string;
   kind: RevenueKind;
   amount: number;
@@ -58,4 +69,6 @@ export interface ReportTransactionRow {
   category: string;
   amount: number;
   sequentialNumber: number | null;
+  /** Vazio na despesa e na receita avulsa: elas não têm serviços por baixo. */
+  items: ReportServiceItem[];
 }
