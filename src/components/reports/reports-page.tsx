@@ -35,7 +35,10 @@ import type {
   WorkshopInfo,
 } from "@/lib/reports/types";
 import { buildListExportPayload, buildReceiptPayload } from "@/lib/reports/export-data";
-import { exportReceiptToPdf } from "@/lib/reports/export-pdf";
+import {
+  exportReceiptToPdf,
+  type ReceiptPdfMode,
+} from "@/lib/reports/export-pdf";
 import { exportReportsToExcel } from "@/lib/reports/export-excel";
 import { formatSequentialNumber } from "@/lib/reports/sequential-number";
 
@@ -355,7 +358,8 @@ export function ReportsPage() {
 
   async function exportReceiptPdf(
     rows: typeof filteredRows,
-    nextClientLabel: string
+    nextClientLabel: string,
+    mode: ReceiptPdfMode = "download"
   ) {
     setExportingPdf(true);
     setExportError(null);
@@ -368,7 +372,7 @@ export function ReportsPage() {
         periodLabel,
         clientLabel: nextClientLabel,
       });
-      await exportReceiptToPdf(payload);
+      await exportReceiptToPdf(payload, mode);
     } catch (err) {
       setExportError(
         err instanceof Error ? err.message : "Não foi possível gerar o comprovante."
@@ -386,6 +390,11 @@ export function ReportsPage() {
       clientLabel,
     });
     exportReportsToExcel(payload);
+  }
+
+  /** A linha abre o comprovante dela, para ler; baixar é o botão de cima. */
+  async function handleOpenRowReceipt(row: (typeof filteredRows)[number]) {
+    await exportReceiptPdf([row], row.clientName, "open");
   }
 
   async function handleExportPdf() {
@@ -655,14 +664,27 @@ export function ReportsPage() {
               {sortedRows.map((row) => (
                 <div
                   key={row.id}
-                  className={`grid items-center gap-3 py-2.5 transition-colors hover:bg-background ${
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void handleOpenRowReceipt(row)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      void handleOpenRowReceipt(row);
+                    }
+                  }}
+                  aria-label={`Abrir comprovante de ${row.clientName}`}
+                  className={`grid cursor-pointer items-center gap-3 py-2.5 transition-colors hover:bg-background ${
                     selectedIds.has(row.id) ? "bg-premium/5" : ""
                   }`}
                   style={{ gridTemplateColumns: REPORTS_TABLE_GRID_TEMPLATE }}
                 >
+                  {/* A caixa é para selecionar em lote: clicar nela não pode
+                      abrir o comprovante junto. */}
                   <input
                     type="checkbox"
                     checked={selectedIds.has(row.id)}
+                    onClick={(event) => event.stopPropagation()}
                     onChange={() => toggleRow(row.id)}
                     className="h-4 w-4 accent-primary"
                     aria-label={`Selecionar lançamento de ${row.clientName}`}

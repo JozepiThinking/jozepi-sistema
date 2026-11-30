@@ -16,7 +16,17 @@ import {
   pdfMoney,
 } from "@/lib/pdf/brand";
 
-export async function exportReceiptToPdf(payload: ReportsReceiptPayload) {
+/**
+ * `"download"` baixa o arquivo; `"open"` abre numa aba para ler antes de
+ * salvar — é o que a linha da tabela faz, porque na maioria das vezes se quer
+ * conferir o comprovante, não arquivá-lo.
+ */
+export type ReceiptPdfMode = "download" | "open";
+
+export async function exportReceiptToPdf(
+  payload: ReportsReceiptPayload,
+  mode: ReceiptPdfMode = "download"
+) {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const logo = payload.meta.workshop.logoUrl
     ? await loadPdfLogoImage(payload.meta.workshop.logoUrl)
@@ -123,5 +133,16 @@ export async function exportReceiptToPdf(payload: ReportsReceiptPayload) {
     `Comprovante emitido em ${payload.meta.generatedAtLabel} · ${payload.meta.workshop.name}`
   );
 
-  doc.save(`comprovante-${pdfFileSlug(payload.meta.clientLabel)}.pdf`);
+  const nome = `comprovante-${pdfFileSlug(payload.meta.clientLabel)}.pdf`;
+
+  if (mode === "open") {
+    // Blob em aba nova: o visualizador do navegador já traz imprimir e salvar.
+    const url = doc.output("bloburl") as unknown as string;
+    const aba = window.open(url, "_blank");
+    // Bloqueador de pop-up: sem aba, baixa, que é melhor do que nada acontecer.
+    if (!aba) doc.save(nome);
+    return;
+  }
+
+  doc.save(nome);
 }
