@@ -34,14 +34,26 @@ import {
   tracksStock,
   type StockItem,
   type StockKind,
+  buildStockCycles,
+  formatDuration,
+  daysBetween,
 } from "@/lib/products/stock";
+import {
+  loadAllMovements,
+  type MovementWithProduct,
+} from "@/lib/products/stock-repo";
 import { formatMoneyInput, parseCurrencyInput } from "@/lib/utils/money";
 import { StockHistoryTab } from "@/components/products/stock-history-tab";
 import { StockKindIcon } from "@/components/products/stock-kind-icon";
 import { StockMovementDialog } from "@/components/products/stock-movement-dialog";
 import { createClient } from "@/lib/supabase/client";
 import { fetchOwnWorkshop } from "@/lib/supabase/current-profile";
-import { formatCurrency, formatPhone, normalizeOptionalPhone } from "@/lib/utils/format";
+import {
+  formatCurrency,
+  formatDate,
+  formatPhone,
+  normalizeOptionalPhone,
+} from "@/lib/utils/format";
 import { useBodyScrollLock } from "@/lib/utils/body-scroll-lock";
 import {
   formatCnpj,
@@ -337,6 +349,13 @@ function mapSupplierRow(row: Record<string, unknown>): Supplier {
 }
 
 /** O produto do cadastro lido como item de estoque. */
+/** Há quanto tempo a leva atual está em uso. */
+function formatElapsed(since: string) {
+  const dias = daysBetween(since, new Date().toISOString().slice(0, 10));
+  if (dias === 0) return "reposto hoje";
+  return `em uso há ${formatDuration(dias)}`;
+}
+
 function stockItemOf(product: ProductItem): StockItem {
   const kind: StockKind =
     product.kind ?? (product.type === "liquid" ? "liquido" : "utensilio");
@@ -607,6 +626,42 @@ export function ProductsPage() {
   const [sortDirection, setSortDirection] = useState<ProductSortDirection>("asc");
   const [activeProductTab, setActiveProductTab] = useState<ProductPageTab>("products");
   const [movementTarget, setMovementTarget] = useState<StockItem | null>(null);
+  /** Movimentações de todos os produtos, para a linha mostrar a reposição. */
+  const [movements, setMovements] = useState<MovementWithProduct[]>([]);
+
+  /**
+   * Por produto: quando foi reposto pela última vez e quanto durou a leva
+   * anterior — a pergunta que a lista não respondia sem abrir o histórico.
+   *
+   * `loadAllMovements` devolve do mais novo para o mais velho; os ciclos
+   * precisam da ordem contrária.
+   */
+  const stockSummaryByProduct = useMemo(() => {
+    const porProduto = new Map<string, MovementWithProduct[]>();
+    for (const movement of movements) {
+      const lista = porProduto.get(movement.productId);
+      if (lista) lista.push(movement);
+      else porProduto.set(movement.productId, [movement]);
+    }
+
+    const resumo = new Map<
+      string,
+      { lastEntryOn: string | null; lastCycleDays: number | null }
+    >();
+
+    porProduto.forEach((lista, productId) => {
+      const entrada = lista.find((movement) => movement.kind === "entrada");
+      const ciclos = buildStockCycles([...lista].reverse());
+      // O primeiro fechado: o ciclo aberto ainda não tem duração para contar.
+      const fechado = ciclos.find((cycle) => cycle.days !== null);
+      resumo.set(productId, {
+        lastEntryOn: entrada?.occurredOn ?? null,
+        lastCycleDays: fechado?.days ?? null,
+      });
+    });
+
+    return resumo;
+  }, [movements]);
   const [showProductFilter, setShowProductFilter] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [formClosing, setFormClosing] = useState(false);
@@ -678,9 +733,12 @@ export function ProductsPage() {
             .order("name", { ascending: true });
         };
 
-        const [suppliersResult, catalog] = await Promise.all([
+        const [suppliersResult, catalog, allMovements] = await Promise.all([
           loadSuppliers(),
           loadSupabaseCatalog(supabase, resolvedWorkshopId),
+          // Sem a tabela de movimento a consulta falha, e a lista segue sem a
+          // data de reposição — é informação a mais, não pode derrubar a tela.
+          loadAllMovements(supabase, resolvedWorkshopId).catch(() => []),
         ]);
 
         if (cancelled) return;
@@ -698,6 +756,7 @@ export function ProductsPage() {
         }
 
         setProducts(catalog.products);
+        setMovements(allMovements);
         setTypeOptions(catalog.typeOptions);
         setServiceProductUsages(catalog.serviceProductUsages);
         setCatalogSyncReady(true);
@@ -1514,6 +1573,23 @@ export function ProductsPage() {
                                   ? ` • ${getSupplierName(product.supplierId)}`
                                   : ""}
                               </p>
+                              {(() => {
+                                const resumo = stockSummaryByProduct.get(product.id);
+                                if (!resumo?.lastEntryOn) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => setMovementTarget(stock)}
+                                    className="mt-0.5 block max-w-full truncate text-left text-xs text-muted underline-offset-2 transition-colors hover:text-foreground hover:underline"
+                                    title="Baixa e histórico"
+                                  >
+                                    Reposto {formatDate(resumo.lastEntryOn)} ·{" "}
+                                    {resumo.lastCycleDays !== null
+                                      ? `a leva anterior durou ${formatDuration(resumo.lastCycleDays)}`
+                                      : formatElapsed(resumo.lastEntryOn)}
+                                  </button>
+                                );
+                              })()}
                             </div>
                           </div>
 
@@ -1599,6 +1675,30 @@ export function ProductsPage() {
                                 ? ` • ${getSupplierName(product.supplierId)}`
                                 : ""}
                             </p>
+                            {(() => {
+                              // Reposição e durabilidade na própria linha: era
+                              // a resposta que só existia abrindo o histórico.
+                              const resumo = stockSummaryByProduct.get(product.id);
+                              if (!resumo?.lastEntryOn) return null;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setMovementTarget(stock)}
+                                  className="mt-0.5 block text-left text-xs text-muted underline-offset-2 transition-colors hover:text-foreground hover:underline"
+                                  title="Baixa e histórico"
+                                >
+                                  Reposto {formatDate(resumo.lastEntryOn)}
+                                  <span className="ml-1.5">
+                                    ·{" "}
+                                    {resumo.lastCycleDays !== null
+                                      ? `a leva anterior durou ${formatDuration(resumo.lastCycleDays)}`
+                                      : // Enquanto nenhuma leva fechou, o que dá
+                                        // para dizer é há quanto tempo esta dura.
+                                        formatElapsed(resumo.lastEntryOn)}
+                                  </span>
+                                </button>
+                              );
+                            })()}
                           </div>
                         </div>
 
