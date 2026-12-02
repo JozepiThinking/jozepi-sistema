@@ -458,7 +458,11 @@ export function ServiceCatalogDialog({
                           <button
                             type="button"
                             onClick={() => toggleOption(option)}
-                            className={`grid w-full grid-cols-[1.25rem_minmax(0,1fr)_5.5rem_6rem] items-center gap-2.5 px-2.5 py-2 text-left transition-colors ${
+                            // No celular a etiqueta sai e a linha fica com três
+                            // colunas: ela só repete o cabeçalho da seção logo
+                            // acima, e os 5,5rem dela são o que falta para o
+                            // nome do serviço caber inteiro.
+                            className={`grid w-full grid-cols-[1.25rem_minmax(0,1fr)_5.5rem] items-center gap-2 px-2.5 py-2 text-left transition-colors sm:grid-cols-[1.25rem_minmax(0,1fr)_5.5rem_6rem] sm:gap-2.5 ${
                               selected ? "bg-premium/10" : "hover:bg-background"
                             }`}
                           >
@@ -474,11 +478,13 @@ export function ServiceCatalogDialog({
                                 <Check size={12} weight={ICON_WEIGHT} />
                               ) : null}
                             </span>
-                            <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                            {/* Menor no celular: com a etiqueta fora, é o que
+                                falta para os nomes longos caberem inteiros. */}
+                            <span className="min-w-0 truncate text-xs font-medium text-foreground sm:text-sm">
                               {option.name}
                             </span>
                             <span
-                              className={`inline-flex w-full justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${quoteKindBadgeClasses(option.kind)}`}
+                              className={`hidden w-full justify-center rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide sm:inline-flex ${quoteKindBadgeClasses(option.kind)}`}
                             >
                               {QUOTE_KIND_LABEL[option.kind]}
                             </span>
