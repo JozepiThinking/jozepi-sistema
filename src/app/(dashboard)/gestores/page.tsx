@@ -2,9 +2,16 @@ import { Header } from "@/components/layout/header";
 import { ManagersChat, type ManagerView } from "@/components/agents/managers-chat";
 import { AGENT_DEFINITIONS } from "@/lib/agents/agents";
 import { hasAnthropicKey } from "@/lib/agents/anthropic";
+import { loadAgentStatuses, type AgentStatus } from "@/lib/agents/status";
 import { loadMessages, loadThreads } from "@/lib/agents/threads";
 import { AGENT_KEYS } from "@/lib/agents/types";
 import { createClient } from "@/lib/supabase/server";
+import {
+  DEFAULT_TIME_ZONE,
+  dateKeyInTimeZone,
+  isMissingTimezoneError,
+  resolveTimeZone,
+} from "@/lib/timezone";
 
 /**
  * Central de Gestores.
@@ -29,6 +36,35 @@ export default async function GestoresPage() {
     workshopId = (data as { workshop_id?: string } | null)?.workshop_id ?? null;
   }
 
+  // Os cards mostram o estado de cada área sem chamar o modelo: são as
+  // mesmas ferramentas dos gestores, lidas direto. Se alguma falhar, o card
+  // fica sem número em vez de derrubar a página.
+  let statuses: Partial<Record<string, AgentStatus>> = {};
+  if (workshopId) {
+    let timeZone = DEFAULT_TIME_ZONE;
+    const { data: workshop, error } = await supabase
+      .from("workshops")
+      .select("timezone")
+      .eq("id", workshopId)
+      .maybeSingle();
+    if (!error) {
+      timeZone = resolveTimeZone((workshop as { timezone?: string | null } | null)?.timezone);
+    } else if (!isMissingTimezoneError(error)) {
+      timeZone = DEFAULT_TIME_ZONE;
+    }
+
+    try {
+      statuses = await loadAgentStatuses({
+        supabase,
+        workshopId,
+        today: dateKeyInTimeZone(new Date(), timeZone),
+        timeZone,
+      });
+    } catch {
+      statuses = {};
+    }
+  }
+
   const managers: ManagerView[] = [];
 
   for (const key of AGENT_KEYS) {
@@ -40,6 +76,7 @@ export default async function GestoresPage() {
       watches: agent.watches,
       enabled: agent.enabled,
       tools: agent.tools.map((tool) => tool.name),
+      status: statuses[agent.key] ?? null,
       threadId: null,
       messages: [],
     };

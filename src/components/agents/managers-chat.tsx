@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChatsCircle, Lightning, WarningCircle } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import type { AgentStatus, StatusColor } from "@/lib/agents/status";
 import type { AgentKey } from "@/lib/agents/types";
 
 export interface ManagerMessage {
@@ -19,6 +20,7 @@ export interface ManagerView {
   watches: string[];
   enabled: boolean;
   tools: string[];
+  status: AgentStatus | null;
   threadId: string | null;
   messages: ManagerMessage[];
 }
@@ -30,6 +32,31 @@ const TOOL_LABEL: Record<string, string> = {
   lancamentos: "lendo os lançamentos",
   agenda_periodo: "abrindo a agenda",
   ocupacao_agenda: "medindo a ocupação",
+  dre_do_periodo: "fechando o resultado",
+  ponto_de_equilibrio: "calculando o equilíbrio",
+  orcamentos_do_periodo: "revendo os orçamentos",
+  orcamentos_parados: "procurando orçamento parado",
+  clientes_do_periodo: "olhando os clientes",
+  clientes_inativos: "procurando quem sumiu",
+  desempenho_dos_servicos: "medindo os serviços",
+  catalogo_de_servicos: "abrindo a tabela de serviços",
+  estoque_atual: "conferindo o estoque",
+  consumo_de_insumos: "medindo o consumo",
+  perguntar_ao_gestor: "consultando outro gestor",
+};
+
+const COR_DO_PONTO: Record<StatusColor, string> = {
+  verde: "bg-success",
+  amarelo: "bg-warning",
+  vermelho: "bg-danger",
+  neutro: "bg-muted",
+};
+
+const COR_DO_ALERTA: Record<StatusColor, string> = {
+  verde: "text-muted",
+  amarelo: "text-warning",
+  vermelho: "text-danger",
+  neutro: "text-muted",
 };
 
 function toolLabel(name: string) {
@@ -223,7 +250,7 @@ export function ManagersChat({
         </p>
       )}
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-5">
         {managers.map((manager) => {
           const ativo = manager.key === selected;
           return (
@@ -239,15 +266,44 @@ export function ManagersChat({
                   : "border-border bg-card shadow-card hover:border-primary/40"
               } ${manager.enabled ? "" : "cursor-not-allowed opacity-55"}`}
             >
-              <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center justify-between gap-1.5">
                 <p className="truncate text-sm font-bold text-foreground">{manager.name}</p>
-                {manager.enabled && (
+                {manager.status ? (
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${COR_DO_PONTO[manager.status.cor]}`}
+                    aria-hidden
+                  />
+                ) : manager.enabled ? (
                   <Lightning size={13} weight="fill" className="shrink-0 text-premium" aria-hidden />
-                )}
+                ) : null}
               </div>
-              <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted">
-                {manager.role}
-              </p>
+
+              {manager.status ? (
+                <>
+                  <dl className="mt-2 space-y-0.5">
+                    {manager.status.numeros.map((numero) => (
+                      <div key={numero.rotulo} className="flex items-baseline justify-between gap-2">
+                        <dt className="truncate text-[10px] text-muted">{numero.rotulo}</dt>
+                        <dd className="shrink-0 text-[11px] font-bold tabular-nums text-foreground">
+                          {numero.valor}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {manager.status.alerta && (
+                    <p
+                      className={`mt-1.5 line-clamp-2 text-[10px] font-semibold leading-snug ${COR_DO_ALERTA[manager.status.cor]}`}
+                    >
+                      {manager.status.alerta}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted">
+                  {manager.role}
+                </p>
+              )}
+
               {!manager.enabled && (
                 // Sem cadeado: não é trava de pagamento, é código que ainda
                 // não escrevi. O cadeado fazia parecer que faltava crédito.

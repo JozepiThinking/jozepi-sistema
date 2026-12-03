@@ -5,7 +5,7 @@ import {
   createAnthropicClient,
   type Anthropic,
 } from "@/lib/agents/anthropic";
-import { buildSystemPrompt } from "@/lib/agents/agents";
+import { buildSystemPrompt } from "@/lib/agents/prompt";
 import type { AgentDefinition, AgentToolContext } from "@/lib/agents/types";
 
 /** O que o navegador recebe, um evento por linha. */
@@ -240,4 +240,101 @@ function apiErrorMessage(error: unknown) {
     return "A API da Anthropic está instável agora. Tente de novo.";
   }
   return `Falha ao falar com a API: ${messageOf(error)}`;
+}
+
+/**
+ * Pergunta a um gestor e espera a resposta inteira, sem streaming.
+ *
+ * É por aqui que o Gerente Geral consulta os outros: ele não precisa ver o
+ * texto chegando, só do que o colega concluiu. O teto de voltas é menor que o
+ * da conversa principal porque cada pergunta do Gerente já roda dentro de
+ * outra chamada ao modelo — duas camadas, duas contas.
+ */
+export async function askAgent(input: {
+  agent: AgentDefinition;
+  question: string;
+  toolContext: AgentToolContext;
+  workshopName: string;
+  maxVoltas?: number;
+}): Promise<{ texto: string; ferramentas: string[]; uso: TokenUsage }> {
+  const { agent, toolContext } = input;
+  const client = createAnthropicClient();
+  const { stable, volatile } = buildSystemPrompt({
+    agent,
+    workshopName: input.workshopName,
+    today: toolContext.today,
+    timeZone: toolContext.timeZone,
+  });
+
+  const byName = new Map(agent.tools.map((tool) => [tool.name, tool]));
+  const messages: Anthropic.Beta.BetaMessageParam[] = [
+    { role: "user", content: input.question },
+  ];
+  const ferramentas: string[] = [];
+  const uso: TokenUsage = { entrada: 0, saida: 0, cache_lido: 0 };
+  let texto = "";
+
+  for (let volta = 0; volta < (input.maxVoltas ?? 4); volta += 1) {
+    const resposta = await client.beta.messages.create({
+      model: agentModel(),
+      max_tokens: MAX_TOKENS_POR_VOLTA,
+      system: [
+        { type: "text", text: stable, cache_control: { type: "ephemeral" } },
+        { type: "text", text: volatile },
+      ],
+      tools: toAnthropicTools(agent),
+      messages,
+      output_config: { effort: "medium" },
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+    });
+
+    uso.entrada += resposta.usage.input_tokens ?? 0;
+    uso.saida += resposta.usage.output_tokens ?? 0;
+    uso.cache_lido += resposta.usage.cache_read_input_tokens ?? 0;
+
+    texto += resposta.content
+      .filter((block): block is Anthropic.Beta.BetaTextBlock => block.type === "text")
+      .map((block) => block.text)
+      .join("");
+
+    if (resposta.stop_reason !== "tool_use") break;
+
+    messages.push({ role: "assistant", content: resposta.content });
+    const resultados: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+
+    for (const bloco of resposta.content) {
+      if (bloco.type !== "tool_use") continue;
+      ferramentas.push(bloco.name);
+      const tool = byName.get(bloco.name);
+      if (!tool) {
+        resultados.push({
+          type: "tool_result",
+          tool_use_id: bloco.id,
+          is_error: true,
+          content: `Ferramenta desconhecida: ${bloco.name}.`,
+        });
+        continue;
+      }
+      try {
+        const dados = await tool.run(toolContext, (bloco.input ?? {}) as Record<string, unknown>);
+        resultados.push({
+          type: "tool_result",
+          tool_use_id: bloco.id,
+          content: JSON.stringify(dados),
+        });
+      } catch (error) {
+        resultados.push({
+          type: "tool_result",
+          tool_use_id: bloco.id,
+          is_error: true,
+          content: `Não foi possível consultar: ${messageOf(error)}`,
+        });
+      }
+    }
+
+    messages.push({ role: "user", content: resultados });
+  }
+
+  return { texto, ferramentas, uso };
 }
