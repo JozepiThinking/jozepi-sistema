@@ -1,0 +1,4 @@
+{
+  "//": "Só para o node tratar os testes como ES module sem mexer no package.json do projeto.",
+  "type": "module"
+}
