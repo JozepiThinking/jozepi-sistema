@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ChatsCircle, Lightning, Lock, WarningCircle } from "@phosphor-icons/react";
+import { ChatsCircle, Lightning, WarningCircle } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import type { AgentKey } from "@/lib/agents/types";
 
@@ -241,15 +241,20 @@ export function ManagersChat({
             >
               <div className="flex items-center justify-between gap-1">
                 <p className="truncate text-sm font-bold text-foreground">{manager.name}</p>
-                {manager.enabled ? (
+                {manager.enabled && (
                   <Lightning size={13} weight="fill" className="shrink-0 text-premium" aria-hidden />
-                ) : (
-                  <Lock size={13} weight="fill" className="shrink-0 text-muted" aria-hidden />
                 )}
               </div>
               <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted">
-                {manager.enabled ? manager.role : "Entra numa fase seguinte"}
+                {manager.role}
               </p>
+              {!manager.enabled && (
+                // Sem cadeado: não é trava de pagamento, é código que ainda
+                // não escrevi. O cadeado fazia parecer que faltava crédito.
+                <p className="mt-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted">
+                  Ainda não construído
+                </p>
+              )}
             </button>
           );
         })}
