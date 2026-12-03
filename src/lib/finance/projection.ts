@@ -1,4 +1,4 @@
-import { addDaysToDateKey } from "@/lib/finance/due";
+import { addDaysToDateKey, dueDateOrFallback } from "@/lib/finance/due";
 import { cashDate, isPaidCashStatus } from "@/lib/finance/cash";
 import {
   toMoneyNumber,
@@ -47,9 +47,23 @@ export function openItemDueDate(item: {
   transaction_date?: string;
   date?: string;
 }) {
-  return item.due_date || item.dueDate || item.transaction_date || item.date || "";
+  return (
+    dueDateOrFallback({
+      due_date: item.due_date,
+      transaction_date: item.transaction_date,
+    }) ||
+    item.dueDate ||
+    item.date ||
+    ""
+  );
 }
 
+/**
+ * Soma as pendências que vencem até o fim do horizonte — inclusive as que já
+ * venceram: é dinheiro que ainda vai se mover, e tirá-lo daqui deixaria a
+ * projeção otimista. Em troca, a lista abaixo do KPI mostra as vencidas em
+ * separado, para o número ser explicável.
+ */
 export function netOpenByHorizon(
   items: ProjectionOpenItem[],
   today: string,
@@ -64,23 +78,55 @@ export function netOpenByHorizon(
   );
 }
 
-export function projectedBalance(
+/**
+ * O saldo que de fato já se moveu até `date`. O saldo da conta conta todo
+ * lançamento pago, inclusive um com data de pagamento futura; aqui esse
+ * lançamento só entra no dia em que ele cai.
+ */
+export function realizedBalanceAt(
   currentBalance: number,
-  items: ProjectionOpenItem[],
-  today: string,
-  horizonDays: number
+  movements: CashMovement[],
+  date: string
 ) {
-  return roundMoney(currentBalance + netOpenByHorizon(items, today, horizonDays));
+  const afterDate = movements.reduce(
+    (sum, movement) => (movement.date > date ? sum + movement.delta : sum),
+    0
+  );
+  return roundMoney(currentBalance - afterDate);
+}
+
+export function projectedBalance(input: {
+  currentBalance: number;
+  movements: CashMovement[];
+  openItems: ProjectionOpenItem[];
+  today: string;
+  horizonDays: number;
+}) {
+  const { currentBalance, movements, openItems, today, horizonDays } = input;
+  const end = addDaysToDateKey(today, horizonDays);
+  return roundMoney(
+    realizedBalanceAt(currentBalance, movements, end) +
+      netOpenByHorizon(openItems, today, horizonDays)
+  );
+}
+
+function byDueDateThenDescription(a: ProjectionOpenItem, b: ProjectionOpenItem) {
+  const byDue = a.dueDate.localeCompare(b.dueDate);
+  if (byDue !== 0) return byDue;
+  return a.description.localeCompare(b.description, "pt-BR");
 }
 
 export function futureOpenItems(items: ProjectionOpenItem[], today: string) {
   return items
-    .filter((item) => item.dueDate >= today)
-    .sort((a, b) => {
-      const byDue = a.dueDate.localeCompare(b.dueDate);
-      if (byDue !== 0) return byDue;
-      return a.description.localeCompare(b.description, "pt-BR");
-    });
+    .filter((item) => item.dueDate && item.dueDate >= today)
+    .sort(byDueDateThenDescription);
+}
+
+/** As que o KPI já está somando e a lista de futuras não mostra. */
+export function overdueOpenItems(items: ProjectionOpenItem[], today: string) {
+  return items
+    .filter((item) => item.dueDate && item.dueDate < today)
+    .sort(byDueDateThenDescription);
 }
 
 export function paidMovementsFromLedger(input: {
@@ -121,19 +167,6 @@ export function paidMovementsFromLedger(input: {
   return movements;
 }
 
-function balanceAtDate(
-  currentBalance: number,
-  movements: CashMovement[],
-  today: string,
-  date: string
-) {
-  const subtracted = movements.reduce((sum, movement) => {
-    if (movement.date > date && movement.date <= today) return sum + movement.delta;
-    return sum;
-  }, 0);
-  return roundMoney(currentBalance - subtracted);
-}
-
 export function balanceSeries(input: {
   currentBalance: number;
   movements: CashMovement[];
@@ -148,40 +181,36 @@ export function balanceSeries(input: {
     const date = addDaysToDateKey(today, offset);
     points.push({
       date,
-      balance: balanceAtDate(currentBalance, movements, today, date),
+      balance: realizedBalanceAt(currentBalance, movements, date),
       kind: "realized",
     });
   }
 
-  let running = currentBalance;
-  points.push({ date: today, balance: running, kind: "projected" });
-
-  for (let offset = 1; offset <= horizonDays; offset += 1) {
-    const date = addDaysToDateKey(today, offset);
-    const dayNet = openItems.reduce((sum, item) => {
-      if (item.dueDate !== date) return sum;
-      return sum + signedCashAmount(item.type, item.amount);
-    }, 0);
-    running = roundMoney(running + dayNet);
-    points.push({ date, balance: running, kind: "projected" });
-  }
-
+  // O que já venceu (ou vence hoje) e segue em aberto entra de uma vez no
+  // primeiro ponto projetado: não tem dia futuro para cair.
   const overdueAndTodayNet = openItems.reduce((sum, item) => {
     if (!item.dueDate || item.dueDate > today) return sum;
     return sum + signedCashAmount(item.type, item.amount);
   }, 0);
-  if (overdueAndTodayNet !== 0) {
-    const todayProjected = points.find(
-      (point) => point.kind === "projected" && point.date === today
+
+  let running = roundMoney(
+    realizedBalanceAt(currentBalance, movements, today) + overdueAndTodayNet
+  );
+  points.push({ date: today, balance: running, kind: "projected" });
+
+  for (let offset = 1; offset <= horizonDays; offset += 1) {
+    const date = addDaysToDateKey(today, offset);
+    const openNet = openItems.reduce((sum, item) => {
+      if (item.dueDate !== date) return sum;
+      return sum + signedCashAmount(item.type, item.amount);
+    }, 0);
+    // Pagamento já lançado com data futura cai no dia dele, não hoje.
+    const scheduledNet = movements.reduce(
+      (sum, movement) => (movement.date === date ? sum + movement.delta : sum),
+      0
     );
-    if (todayProjected) {
-      todayProjected.balance = roundMoney(currentBalance + overdueAndTodayNet);
-    }
-    for (const point of points) {
-      if (point.kind === "projected" && point.date > today) {
-        point.balance = roundMoney(point.balance + overdueAndTodayNet);
-      }
-    }
+    running = roundMoney(running + openNet + scheduledNet);
+    points.push({ date, balance: running, kind: "projected" });
   }
 
   return points;

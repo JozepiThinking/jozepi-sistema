@@ -8,8 +8,10 @@ import { dueRelativeLabel, isOpenPaymentStatus } from "@/lib/finance/due";
 import {
   balanceSeries,
   futureOpenItems,
+  overdueOpenItems,
   paidMovementsFromLedger,
   projectedBalance,
+  realizedBalanceAt,
   type ProjectionHorizon,
   type ProjectionOpenItem,
 } from "@/lib/finance/projection";
@@ -26,6 +28,10 @@ const HORIZON_OPTIONS: { value: ProjectionHorizon; label: string }[] = [
   { value: 30, label: "30D" },
   { value: 90, label: "90D" },
 ];
+
+function roundCents(value: number) {
+  return Math.round(value * 100) / 100;
+}
 
 const REALIZED_COLOR = "#1a2744";
 const PROJECTED_COLOR = "#c9a84c";
@@ -167,6 +173,62 @@ function BalanceEvolutionChart({
   );
 }
 
+function OpenItemRow({
+  item,
+  today,
+  onMarkPaid,
+}: {
+  item: ProjectionOpenItem;
+  today: string;
+  onMarkPaid: (item: ProjectionOpenItem) => void;
+}) {
+  return (
+    <li className="flex items-center justify-between gap-3 px-4 py-3">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="truncate text-sm font-semibold text-foreground">{item.description}</p>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+              item.type === "receita"
+                ? "bg-success/10 text-success"
+                : "bg-danger/10 text-danger"
+            }`}
+          >
+            {item.type === "receita" ? "Receita" : "Despesa"}
+          </span>
+          {item.paymentStatus === "parcial" && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-[10px] font-bold text-warning">
+              <WarningCircle size={11} weight="fill" aria-hidden />
+              Parcial
+            </span>
+          )}
+        </div>
+        <p className="mt-0.5 truncate text-xs text-muted">
+          {dueRelativeLabel(item.dueDate, today)}
+          {item.accountName ? ` · ${item.accountName}` : ""}
+        </p>
+      </div>
+      <div className="flex shrink-0 flex-col items-end gap-1.5">
+        <span
+          className={`text-sm font-bold tabular-nums ${
+            item.type === "receita" ? "text-success" : "text-danger"
+          }`}
+        >
+          {formatCurrency(item.amount)}
+        </span>
+        <Button
+          type="button"
+          variant="success"
+          onClick={() => onMarkPaid(item)}
+          className="h-7 min-h-0 px-2.5 py-0 text-[11px]"
+        >
+          Marcar pago
+        </Button>
+      </div>
+    </li>
+  );
+}
+
 export function CashflowProjectionPanel({
   currentBalance,
   entries,
@@ -235,11 +297,29 @@ export function CashflowProjectionPanel({
     [currentBalance, horizon, movements, openItems, today]
   );
 
+  // Ponto de partida da projeção: o saldo que já se moveu. O card de saldo
+  // total acima conta todo lançamento pago, inclusive um com data de pagamento
+  // futura — esse ainda não saiu do caixa.
+  const realizedToday = realizedBalanceAt(currentBalance, movements, today);
+  const scheduledAhead = roundCents(currentBalance - realizedToday);
   const kpis = [7, 30, 90].map((days) => ({
     days,
-    value: projectedBalance(currentBalance, openItems, today, days),
+    value: projectedBalance({
+      currentBalance,
+      movements,
+      openItems,
+      today,
+      horizonDays: days,
+    }),
   }));
   const upcoming = futureOpenItems(openItems, today);
+  const overdue = overdueOpenItems(openItems, today);
+  const overdueTotal = roundCents(
+    overdue.reduce(
+      (sum, item) => sum + (item.type === "receita" ? item.amount : -item.amount),
+      0
+    )
+  );
   const hasPartial = openItems.some((item) => item.paymentStatus === "parcial");
 
   return (
@@ -247,7 +327,8 @@ export function CashflowProjectionPanel({
       <div>
         <h3 className="section-title">Projeção</h3>
         <p className="mt-1 text-sm text-muted">
-          Parte do saldo acima e soma as pendências por vencimento.
+          Parte do que já se movimentou e soma as pendências por vencimento,
+          inclusive as que já venceram.
         </p>
       </div>
 
@@ -255,7 +336,7 @@ export function CashflowProjectionPanel({
         {kpis.map((kpi) => {
           // O saldo atual já está logo acima, no card de saldo total: aqui
           // vale mais quanto ele muda do que repetir o mesmo número três vezes.
-          const delta = kpi.value - currentBalance;
+          const delta = roundCents(kpi.value - realizedToday);
           return (
             <article
               key={kpi.days}
@@ -290,6 +371,15 @@ export function CashflowProjectionPanel({
           );
         })}
       </div>
+
+      {scheduledAhead !== 0 && (
+        <p className="rounded-lg border border-border bg-background px-4 py-3 text-xs text-muted">
+          O saldo total acima já conta {formatCurrency(Math.abs(scheduledAhead))} de
+          lançamento marcado como pago com data de pagamento futura. A projeção parte
+          de {formatCurrency(realizedToday)} — o que de fato já se movimentou — e põe
+          esse valor no dia em que ele cai.
+        </p>
+      )}
 
       {hasPartial && (
         <p className="rounded-lg border border-border bg-background px-4 py-3 text-xs text-muted">
@@ -344,6 +434,28 @@ export function CashflowProjectionPanel({
         </div>
       </section>
 
+      {overdue.length > 0 && (
+        <section className="rounded-lg border border-danger/40 bg-card p-5 shadow-card">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="section-title">Já venceram e seguem em aberto</h4>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-danger/10 px-2.5 py-0.5 text-[11px] font-bold text-danger">
+              <WarningCircle size={12} weight="fill" aria-hidden />
+              {overdue.length} {overdue.length === 1 ? "pendência" : "pendências"} ·{" "}
+              {formatCurrency(overdueTotal)}
+            </span>
+          </div>
+          <p className="mt-1 text-sm text-muted">
+            Entram nos valores projetados acima, no primeiro dia — é dinheiro que
+            ainda vai se mover. Sem vencimento, vale a data do lançamento.
+          </p>
+          <ul className="mt-4 divide-y divide-border overflow-hidden rounded-lg border border-border bg-background">
+            {overdue.map((item) => (
+              <OpenItemRow key={item.id} item={item} today={today} onMarkPaid={onMarkPaid} />
+            ))}
+          </ul>
+        </section>
+      )}
+
       <section className="rounded-lg border border-border bg-card p-5 shadow-card">
         <h4 className="section-title">Movimentações futuras</h4>
         <p className="mt-1 text-sm text-muted">
@@ -359,49 +471,7 @@ export function CashflowProjectionPanel({
         ) : (
           <ul className="mt-4 divide-y divide-border overflow-hidden rounded-lg border border-border bg-background">
             {upcoming.map((item) => (
-              <li key={item.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="truncate text-sm font-semibold text-foreground">{item.description}</p>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                        item.type === "receita"
-                          ? "bg-success/10 text-success"
-                          : "bg-danger/10 text-danger"
-                      }`}
-                    >
-                      {item.type === "receita" ? "Receita" : "Despesa"}
-                    </span>
-                    {item.paymentStatus === "parcial" && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-[10px] font-bold text-warning">
-                        <WarningCircle size={11} weight="fill" aria-hidden />
-                        Parcial
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-0.5 truncate text-xs text-muted">
-                    {dueRelativeLabel(item.dueDate, today)}
-                    {item.accountName ? ` · ${item.accountName}` : ""}
-                  </p>
-                </div>
-                <div className="flex shrink-0 flex-col items-end gap-1.5">
-                  <span
-                    className={`text-sm font-bold tabular-nums ${
-                      item.type === "receita" ? "text-success" : "text-danger"
-                    }`}
-                  >
-                    {formatCurrency(item.amount)}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="success"
-                    onClick={() => onMarkPaid(item)}
-                    className="h-7 min-h-0 px-2.5 py-0 text-[11px]"
-                  >
-                    Marcar pago
-                  </Button>
-                </div>
-              </li>
+              <OpenItemRow key={item.id} item={item} today={today} onMarkPaid={onMarkPaid} />
             ))}
           </ul>
         )}

@@ -5413,23 +5413,32 @@ export function FinancePage() {
   const upcomingDueItems = useMemo(() => {
     const todayKeyValue = dateKey(today);
     return transactionEntries
+      // A data de cobrança cai para a do lançamento quando não há vencimento,
+      // igual à Projeção do Caixa — senão a pendência conta lá e não aparece
+      // aqui.
       .filter((entry) =>
         inDueAlertWindow(
-          { payment_status: entry.paymentStatus, due_date: entry.dueDate },
+          {
+            payment_status: entry.paymentStatus,
+            due_date: entry.dueDate,
+            transaction_date: entry.date,
+          },
           todayKeyValue
         )
       )
       .sort((a, b) => {
+        const aDue = a.dueDate || a.date;
+        const bDue = b.dueDate || b.date;
         const aOverdue = isOverdue(
-          { payment_status: a.paymentStatus, due_date: a.dueDate },
+          { payment_status: a.paymentStatus, due_date: aDue },
           todayKeyValue
         );
         const bOverdue = isOverdue(
-          { payment_status: b.paymentStatus, due_date: b.dueDate },
+          { payment_status: b.paymentStatus, due_date: bDue },
           todayKeyValue
         );
         if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
-        return (a.dueDate ?? "").localeCompare(b.dueDate ?? "");
+        return aDue.localeCompare(bDue);
       })
       .map((entry) => ({
         id: entry.id,
